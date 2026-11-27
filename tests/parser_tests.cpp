@@ -77,4 +77,36 @@ int main() {
     const auto left = bminor::parse(bminor::lex(subtraction));
     assert(left.diagnostics.empty());
     assert(left.program.declarations[0]->initializer->children[0]->kind == ExprKind::Binary);
+
+    using bminor::StmtKind;
+    const bminor::Source statements{
+        "statements.bminor",
+        "show: function void(a: array [] integer) = {\n"
+        "    local: array [2] array [1] integer = {{1}, {2}};\n"
+        "    for (; true;) { print a[0], \"item\"; }\n"
+        "    if (true) if (false) print \"yes\"; else print \"no\";\n"
+        "    show(a);\n"
+        "    return;\n"
+        "}\n"
+    };
+    const auto full = bminor::parse(bminor::lex(statements));
+    assert(full.diagnostics.empty() && full.program.declarations.size() == 1);
+    const auto& definition = *full.program.declarations[0];
+    assert(definition.kind == DeclKind::FunctionDefinition);
+    const auto& body = definition.body->statements;
+    assert(body.size() == 5);
+    assert(body[0]->kind == StmtKind::Declaration);
+    const auto& data = *body[0]->declaration->initializer;
+    assert(data.kind == ExprKind::Initializer && data.children.size() == 2);
+    assert(data.children[1]->children[0]->token.lexeme == "2");
+    assert(body[1]->kind == StmtKind::For && body[1]->expressions.size() == 3);
+    assert(body[1]->expressions[0] == nullptr && body[1]->expressions[2] == nullptr);
+    const auto& print = *body[1]->statements[0]->statements[0];
+    assert(print.kind == StmtKind::Print && print.expressions.size() == 2);
+    assert(body[2]->kind == StmtKind::If && body[2]->statements.size() == 1);
+    assert(body[2]->statements[0]->kind == StmtKind::If &&
+           body[2]->statements[0]->statements.size() == 2);
+    assert(body[3]->kind == StmtKind::Expression &&
+           body[3]->expressions[0]->kind == ExprKind::Call);
+    assert(body[4]->kind == StmtKind::Return && body[4]->expressions.empty());
 }

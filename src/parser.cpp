@@ -129,7 +129,12 @@ private:
             } while (match(TokenKind::Comma));
         }
         expect(TokenKind::RightParen, "expected ')' after the parameter list");
-        expect(TokenKind::Semicolon, "expected ';' after function prototype");
+        if (match(TokenKind::Assign)) {
+            result->kind = DeclKind::FunctionDefinition;
+            result->body = block();
+        } else {
+            expect(TokenKind::Semicolon, "expected ';' after function prototype");
+        }
         return result;
     }
 
@@ -275,18 +280,106 @@ private:
         }
     }
 
-    std::unique_ptr<Decl> declaration() {
+    std::unique_ptr<Decl> declaration(bool allows_function = true) {
         const auto name = expect(TokenKind::Identifier, "expected declaration name");
         expect(TokenKind::Colon, "expected ':' after declaration name");
-        if (match(TokenKind::KwFunction)) {
+        if (allows_function && match(TokenKind::KwFunction)) {
             return function_declaration(name);
         }
         auto result = std::make_unique<Decl>(DeclKind::Variable, name);
         result->type = variable_type(false);
         if (match(TokenKind::Assign)) {
-            result->initializer = expression();
+            result->initializer = initializer();
         }
         expect(TokenKind::Semicolon, "expected ';' after variable declaration");
+        return result;
+    }
+
+    Expr* initializer() {
+        if (!at(TokenKind::LeftBrace)) {
+            return expression();
+        }
+        const auto open = advance();
+        auto list = make_expr(ExprKind::Initializer, open.location, open);
+        do {
+            list->children.push_back(initializer());
+        } while (match(TokenKind::Comma));
+        expect(TokenKind::RightBrace, "expected '}' after initializer list");
+        return list;
+    }
+
+    bool begins_declaration() const {
+        return at(TokenKind::Identifier) && tokens_[position_ + 1].kind == TokenKind::Colon;
+    }
+
+    std::unique_ptr<Stmt> block() {
+        const auto open = expect(TokenKind::LeftBrace, "expected '{' to start block");
+        auto result = std::make_unique<Stmt>(StmtKind::Block, open.location);
+        while (!at(TokenKind::RightBrace) && !at(TokenKind::End)) {
+            result->statements.push_back(statement());
+        }
+        expect(TokenKind::RightBrace, "expected '}' to close block");
+        return result;
+    }
+
+    std::unique_ptr<Stmt> if_statement(const Token& keyword) {
+        auto result = std::make_unique<Stmt>(StmtKind::If, keyword.location);
+        expect(TokenKind::LeftParen, "expected '(' after 'if'");
+        result->expressions.push_back(expression());
+        expect(TokenKind::RightParen, "expected ')' after condition");
+        result->statements.push_back(statement());
+        if (match(TokenKind::KwElse)) {
+            result->statements.push_back(statement());
+        }
+        return result;
+    }
+
+    std::unique_ptr<Stmt> for_statement(const Token& keyword) {
+        auto result = std::make_unique<Stmt>(StmtKind::For, keyword.location);
+        expect(TokenKind::LeftParen, "expected '(' after 'for'");
+        for (int clause = 0; clause < 2; ++clause) {
+            result->expressions.push_back(at(TokenKind::Semicolon) ? nullptr : expression());
+            expect(TokenKind::Semicolon, "expected ';' after for clause");
+        }
+        result->expressions.push_back(at(TokenKind::RightParen) ? nullptr : expression());
+        expect(TokenKind::RightParen, "expected ')' after for clauses");
+        result->statements.push_back(statement());
+        return result;
+    }
+
+    std::unique_ptr<Stmt> statement() {
+        const auto start = current();
+        if (at(TokenKind::LeftBrace)) {
+            return block();
+        }
+        if (begins_declaration()) {
+            auto result = std::make_unique<Stmt>(StmtKind::Declaration, start.location);
+            result->declaration = declaration(false);
+            return result;
+        }
+        if (match(TokenKind::KwIf)) {
+            return if_statement(start);
+        }
+        if (match(TokenKind::KwFor)) {
+            return for_statement(start);
+        }
+        if (match(TokenKind::KwPrint)) {
+            auto result = std::make_unique<Stmt>(StmtKind::Print, start.location);
+            append_expression_list(result->expressions);
+            expect(TokenKind::Semicolon, "expected ';' after print");
+            return result;
+        }
+        if (match(TokenKind::KwReturn)) {
+            auto result = std::make_unique<Stmt>(StmtKind::Return, start.location);
+            if (!at(TokenKind::Semicolon)) {
+                result->expressions.push_back(expression());
+            }
+            expect(TokenKind::Semicolon, "expected ';' after return");
+            return result;
+        }
+        auto result = std::make_unique<Stmt>(StmtKind::Expression, start.location);
+        result->expressions.push_back(expression());
+        expect(TokenKind::Semicolon, "expected ';' after expression");
         return result;
     }
 };
