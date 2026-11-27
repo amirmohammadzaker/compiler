@@ -37,8 +37,21 @@ struct Token {
     std::string_view lexeme;
 };
 
-// Source owns the text and file name referenced by the returned tokens.
-std::vector<Token> lex(const Source& source);
+enum class DiagnosticStage { Lexer, Parser };
+
+struct Diagnostic {
+    DiagnosticStage stage;
+    Location location;
+    std::string message;
+};
+
+struct LexResult {
+    std::vector<Token> tokens;
+    std::vector<Diagnostic> diagnostics;
+};
+
+// Source owns the text and file name referenced by the result.
+LexResult lex(const Source& source);
 
 } // namespace bminor
 

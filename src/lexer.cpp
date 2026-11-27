@@ -1,5 +1,7 @@
 #include "lexer.hpp"
 
+#include <utility>
+
 namespace bminor {
 namespace {
 
@@ -52,15 +54,15 @@ class Lexer {
 public:
     explicit Lexer(const Source& source) : file_(source.file), text_(source.text) {}
 
-    std::vector<Token> scan() {
+    LexResult scan() {
         std::vector<Token> tokens;
         while (!at_end()) {
             const Location start = location();
-            const TokenKind kind = scan_token();
+            const TokenKind kind = scan_token(start);
             tokens.push_back({kind, start, text_.substr(start.offset, offset_ - start.offset)});
         }
         tokens.push_back({TokenKind::End, location(), {}});
-        return tokens;
+        return {std::move(tokens), std::move(diagnostics_)};
     }
 
 private:
@@ -69,6 +71,12 @@ private:
     std::size_t offset_ = 0;
     std::size_t line_ = 1;
     std::size_t column_ = 1;
+    std::vector<Diagnostic> diagnostics_;
+
+    TokenKind invalid(Location start, const char* message) {
+        diagnostics_.push_back({DiagnosticStage::Lexer, start, message});
+        return TokenKind::Invalid;
+    }
 
     bool at_end() const {
         return offset_ == text_.size();
@@ -97,7 +105,7 @@ private:
         }
     }
 
-    TokenKind scan_word() {
+    TokenKind scan_word(Location location) {
         const auto start = offset_;
         do {
             advance();
@@ -108,6 +116,9 @@ private:
             if (word == spelling.text) {
                 return spelling.kind;
             }
+        }
+        if (word.size() > 256) {
+            return invalid(location, "identifier exceeds 256 characters");
         }
         return TokenKind::Identifier;
     }
@@ -134,19 +145,19 @@ private:
         return TokenKind::LineComment;
     }
 
-    TokenKind scan_block_comment() {
+    TokenKind scan_block_comment(Location start) {
         advance(2);
         while (!at_end() && !matches("*/")) {
             advance();
         }
         if (at_end()) {
-            return TokenKind::Invalid;
+            return invalid(start, "unterminated block comment");
         }
         advance(2);
         return TokenKind::BlockComment;
     }
 
-    TokenKind scan_quoted() {
+    TokenKind scan_quoted(Location start) {
         const char quote = peek();
         advance();
 
@@ -165,19 +176,26 @@ private:
             advance();
         }
         if (peek() != quote) {
-            return TokenKind::Invalid;
+            return invalid(start, quote == '\'' ? "unterminated character literal"
+                                               : "unterminated string literal");
         }
         advance();
 
-        if (!ascii || (quote == '\'' && characters != 1) || characters > 256) {
-            return TokenKind::Invalid;
+        if (!ascii) {
+            return invalid(start, "literal contains a non-ASCII or unescaped null byte");
+        }
+        if (quote == '\'' && characters != 1) {
+            return invalid(start, "character literal must contain exactly one character");
+        }
+        if (characters > 256) {
+            return invalid(start, "string literal exceeds 256 characters");
         }
         return quote == '\'' ? TokenKind::CharacterLiteral : TokenKind::StringLiteral;
     }
 
-    TokenKind scan_token() {
+    TokenKind scan_token(Location start) {
         if (word_start(peek())) {
-            return scan_word();
+            return scan_word(start);
         }
         if (digit(peek())) {
             do {
@@ -186,13 +204,13 @@ private:
             return TokenKind::IntegerLiteral;
         }
         if (peek() == '"' || peek() == '\'') {
-            return scan_quoted();
+            return scan_quoted(start);
         }
         if (matches("//")) {
             return scan_line_comment();
         }
         if (matches("/*")) {
-            return scan_block_comment();
+            return scan_block_comment(start);
         }
         if (whitespace(peek())) {
             do {
@@ -208,13 +226,13 @@ private:
         }
 
         advance();
-        return TokenKind::Invalid;
+        return invalid(start, "unrecognized character");
     }
 };
 
 } // namespace
 
-std::vector<Token> lex(const Source& source) {
+LexResult lex(const Source& source) {
     return Lexer(source).scan();
 }
 
