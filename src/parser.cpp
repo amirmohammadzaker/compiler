@@ -9,6 +9,19 @@ namespace {
 
 struct ParseError {
     Diagnostic diagnostic;
+    bool already_reported;
+};
+
+class Nesting {
+public:
+    explicit Nesting(std::size_t& level) : level_(level) { ++level_; }
+    ~Nesting() { --level_; }
+
+    Nesting(const Nesting&) = delete;
+    Nesting& operator=(const Nesting&) = delete;
+
+private:
+    std::size_t& level_;
 };
 
 bool is_trivia(TokenKind kind) {
@@ -34,16 +47,16 @@ public:
 
     ParseResult run() {
         Program program(current().location);
-        std::vector<Diagnostic> diagnostics;
-        try {
-            while (!at(TokenKind::End)) {
+        while (!at(TokenKind::End)) {
+            const auto start = position_;
+            try {
                 program.declarations.push_back(declaration());
+            } catch (ParseError& error) {
+                recover(std::move(error), start, false);
             }
-        } catch (ParseError& error) {
-            diagnostics.push_back(std::move(error.diagnostic));
         }
         program.expression_storage = std::move(expressions_);
-        return {std::move(program), std::move(diagnostics)};
+        return {std::move(program), std::move(diagnostics_)};
     }
 
 private:
@@ -55,6 +68,16 @@ private:
         return expressions_.back().get();
     }
     std::size_t position_ = 0;
+    std::size_t depth_ = 0;
+    std::vector<Diagnostic> diagnostics_;
+
+    Nesting descend() {
+        constexpr std::size_t max_depth = 512;
+        if (depth_ >= max_depth) {
+            fail("syntax nesting is too deep");
+        }
+        return Nesting(depth_);
+    }
 
     const Token& current() const {
         return tokens_[position_];
@@ -81,7 +104,8 @@ private:
     }
 
     [[noreturn]] void fail(std::string message) const {
-        throw ParseError{{DiagnosticStage::Parser, current().location, std::move(message)}};
+        throw ParseError{{DiagnosticStage::Parser, current().location, std::move(message)},
+                         at(TokenKind::Invalid)};
     }
 
     Token expect(TokenKind kind, const char* message) {
@@ -99,6 +123,7 @@ private:
     }
 
     std::unique_ptr<Type> variable_type(bool allows_unsized) {
+        const auto nesting = descend();
         if (!at(TokenKind::KwArray)) {
             return atomic_type(false);
         }
@@ -143,6 +168,7 @@ private:
     }
 
     Expr* assignment() {
+        const auto nesting = descend();
         auto left = logical_or();
         if (at(TokenKind::Assign)) {
             const auto op = advance();
@@ -201,6 +227,7 @@ private:
     }
 
     Expr* power() {
+        const auto nesting = descend();
         auto left = prefix();
         if (at(TokenKind::Caret)) {
             const auto op = advance();
@@ -211,6 +238,7 @@ private:
     }
 
     Expr* prefix() {
+        const auto nesting = descend();
         if (at(TokenKind::Minus) || at(TokenKind::Bang)) {
             const auto op = advance();
             auto node = make_expr(ExprKind::Prefix, op.location, op);
@@ -296,6 +324,7 @@ private:
     }
 
     Expr* initializer() {
+        const auto nesting = descend();
         if (!at(TokenKind::LeftBrace)) {
             return expression();
         }
@@ -312,13 +341,60 @@ private:
         return at(TokenKind::Identifier) && tokens_[position_ + 1].kind == TokenKind::Colon;
     }
 
+    bool begins_statement() const {
+        return begins_declaration() || at(TokenKind::LeftBrace) || at(TokenKind::KwIf) ||
+               at(TokenKind::KwFor) || at(TokenKind::KwReturn) || at(TokenKind::KwPrint);
+    }
+
+    void recover(ParseError error, std::size_t start, bool in_block) {
+        if (!error.already_reported) {
+            diagnostics_.push_back(std::move(error.diagnostic));
+        }
+
+        // Skip over braces belonging to the rejected construct, not the block
+        // that owns this loop.
+        std::size_t braces = 0;
+        const auto count_brace = [&braces](TokenKind kind) {
+            if (kind == TokenKind::LeftBrace) {
+                ++braces;
+            } else if (kind == TokenKind::RightBrace && braces > 0) {
+                --braces;
+            }
+        };
+        for (auto index = start; index < position_; ++index) {
+            count_brace(tokens_[index].kind);
+        }
+        while (!at(TokenKind::End)) {
+            if (braces == 0) {
+                if (match(TokenKind::Semicolon)) {
+                    return;
+                }
+                if (in_block && at(TokenKind::RightBrace)) {
+                    return;
+                }
+                if (position_ > start && (in_block ? begins_statement() : begins_declaration())) {
+                    return;
+                }
+            }
+            count_brace(advance().kind);
+        }
+    }
+
     std::unique_ptr<Stmt> block() {
         const auto open = expect(TokenKind::LeftBrace, "expected '{' to start block");
         auto result = std::make_unique<Stmt>(StmtKind::Block, open.location);
         while (!at(TokenKind::RightBrace) && !at(TokenKind::End)) {
-            result->statements.push_back(statement());
+            const auto start = position_;
+            try {
+                result->statements.push_back(statement());
+            } catch (ParseError& error) {
+                recover(std::move(error), start, true);
+            }
         }
-        expect(TokenKind::RightBrace, "expected '}' to close block");
+        if (!match(TokenKind::RightBrace)) {
+            diagnostics_.push_back({DiagnosticStage::Parser, current().location,
+                                    "expected '}' to close block"});
+        }
         return result;
     }
 
@@ -348,6 +424,7 @@ private:
     }
 
     std::unique_ptr<Stmt> statement() {
+        const auto nesting = descend();
         const auto start = current();
         if (at(TokenKind::LeftBrace)) {
             return block();

@@ -1,6 +1,7 @@
 #include "parser.hpp"
 
 #include <cassert>
+#include <utility>
 
 int main() {
     using bminor::DeclKind;
@@ -109,4 +110,59 @@ int main() {
     assert(body[3]->kind == StmtKind::Expression &&
            body[3]->expressions[0]->kind == ExprKind::Call);
     assert(body[4]->kind == StmtKind::Return && body[4]->expressions.empty());
+
+    const bminor::Source broken{
+        "broken.bminor",
+        "wrong: integer = ;\n"
+        "next: integer\n"
+        "saved: integer = 2;\n"
+        "process: function void() = {\n"
+        "    local: array [1] integer = {1,};\n"
+        "    print @;\n"
+        "    print ;\n"
+        "    if (true) { print ; return; }\n"
+        "    return;\n"
+        "}\n"
+        "last: integer;\n"
+    };
+    const auto broken_lex = bminor::lex(broken);
+    const auto recovered = bminor::parse(broken_lex);
+    assert(broken_lex.diagnostics.size() == 1);
+    assert(recovered.diagnostics.size() == 5);
+    assert(recovered.diagnostics[0].location.line == 1);
+    assert(recovered.diagnostics[1].location.line == 3);
+    assert(recovered.diagnostics[2].location.line == 5);
+    assert(recovered.diagnostics[3].location.line == 7);
+    assert(recovered.diagnostics[4].location.line == 8);
+    assert(recovered.program.declarations.size() == 3);
+    assert(recovered.program.declarations[0]->name.lexeme == "saved");
+    const auto& recoveredBody = recovered.program.declarations[1]->body->statements;
+    assert(recoveredBody.size() == 2 && recoveredBody[1]->kind == StmtKind::Return);
+    assert(recoveredBody[0]->statements[0]->statements[0]->kind == StmtKind::Return);
+    assert(recovered.program.declarations[2]->name.lexeme == "last");
+
+    const bminor::Source unterminated{"open.bminor", "f: function void() = { return;"};
+    const auto open = bminor::parse(bminor::lex(unterminated));
+    assert(open.diagnostics.size() == 1);
+    assert(open.program.declarations[0]->body->statements.size() == 1);
+
+    const bminor::Source deep{
+        "deep.bminor", "n: integer = " + std::string(600, '!') + "true; keep: integer;"
+    };
+    const auto limited = bminor::parse(bminor::lex(deep));
+    assert(limited.diagnostics.size() == 1);
+    assert(limited.diagnostics[0].message == "syntax nesting is too deep");
+    assert(limited.program.declarations[0]->name.lexeme == "keep");
+
+    std::string chain = "long_value: integer = ";
+    for (int term = 0; term < 30000; ++term) {
+        chain += "1+";
+    }
+    chain += "1; @; keep: integer;";
+    const bminor::Source long_line{"long.bminor", std::move(chain)};
+    const auto long_lexed = bminor::lex(long_line);
+    const auto long_parsed = bminor::parse(long_lexed);
+    assert(long_lexed.diagnostics.size() == 1 && long_parsed.diagnostics.empty());
+    assert(long_parsed.program.declarations.size() == 2);
+    assert(long_parsed.program.declarations[1]->name.lexeme == "keep");
 }
