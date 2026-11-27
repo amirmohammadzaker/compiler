@@ -1,5 +1,7 @@
 #include "parser.hpp"
 
+#include <algorithm>
+#include <initializer_list>
 #include <utility>
 
 namespace bminor {
@@ -103,8 +105,7 @@ private:
         auto type = std::make_unique<Type>(advance());
         expect(TokenKind::LeftBracket, "expected '[' after 'array'");
         if (!allows_unsized || !at(TokenKind::RightBracket)) {
-            const auto size = expect(TokenKind::IntegerLiteral, "expected an array size");
-            type->size = make_expr(ExprKind::Literal, size.location, size);
+            type->size = expression();
         }
         expect(TokenKind::RightBracket, "expected ']' after array size");
         type->element = variable_type(allows_unsized);
@@ -132,6 +133,148 @@ private:
         return result;
     }
 
+    Expr* expression() {
+        return assignment();
+    }
+
+    Expr* assignment() {
+        auto left = logical_or();
+        if (at(TokenKind::Assign)) {
+            const auto op = advance();
+            auto right = assignment();
+            return binary(left, op, right);
+        }
+        return left;
+    }
+
+    using ExprRule = Expr* (Parser::*)();
+
+    Expr* binary(Expr* left, const Token& op,
+                                 Expr* right) {
+        auto node = make_expr(ExprKind::Binary, left->location, op);
+        node->children.push_back(left);
+        node->children.push_back(right);
+        return node;
+    }
+
+    Expr* left_associative(ExprRule operand,
+                                           std::initializer_list<TokenKind> operators) {
+        auto left = (this->*operand)();
+        while (std::find(operators.begin(), operators.end(), current().kind) != operators.end()) {
+            const auto op = advance();
+            auto right = (this->*operand)();
+            left = binary(left, op, right);
+        }
+        return left;
+    }
+
+    Expr* logical_or() {
+        return left_associative(&Parser::logical_and, {TokenKind::Or});
+    }
+
+    Expr* logical_and() {
+        return left_associative(&Parser::equality, {TokenKind::And});
+    }
+
+    Expr* equality() {
+        return left_associative(&Parser::comparison, {TokenKind::Equal, TokenKind::NotEqual});
+    }
+
+    Expr* comparison() {
+        return left_associative(&Parser::addition,
+                                {TokenKind::Less, TokenKind::LessEqual, TokenKind::Greater,
+                                 TokenKind::GreaterEqual});
+    }
+
+    Expr* addition() {
+        return left_associative(&Parser::multiplication, {TokenKind::Plus, TokenKind::Minus});
+    }
+
+    Expr* multiplication() {
+        return left_associative(&Parser::power,
+                                {TokenKind::Star, TokenKind::Slash, TokenKind::Percent});
+    }
+
+    Expr* power() {
+        auto left = prefix();
+        if (at(TokenKind::Caret)) {
+            const auto op = advance();
+            auto right = power();
+            return binary(left, op, right);
+        }
+        return left;
+    }
+
+    Expr* prefix() {
+        if (at(TokenKind::Minus) || at(TokenKind::Bang)) {
+            const auto op = advance();
+            auto node = make_expr(ExprKind::Prefix, op.location, op);
+            node->children.push_back(prefix());
+            return node;
+        }
+        return postfix();
+    }
+
+    void append_expression_list(std::vector<Expr*>& values) {
+        do {
+            values.push_back(expression());
+        } while (match(TokenKind::Comma));
+    }
+
+    Expr* postfix() {
+        auto base = primary();
+        while (true) {
+            if (at(TokenKind::LeftParen)) {
+                const auto opener = advance();
+                auto call = make_expr(ExprKind::Call, base->location, opener);
+                call->children.push_back(base);
+                if (!at(TokenKind::RightParen)) {
+                    append_expression_list(call->children);
+                }
+                expect(TokenKind::RightParen, "expected ')' after arguments");
+                base = call;
+            } else if (at(TokenKind::LeftBracket)) {
+                const auto opener = advance();
+                auto index = make_expr(ExprKind::Index, base->location, opener);
+                index->children.push_back(base);
+                index->children.push_back(expression());
+                expect(TokenKind::RightBracket, "expected ']' after index");
+                base = index;
+            } else if (at(TokenKind::Increment) || at(TokenKind::Decrement)) {
+                const auto op = advance();
+                auto update = make_expr(ExprKind::Postfix, base->location, op);
+                update->children.push_back(base);
+                base = update;
+            } else {
+                return base;
+            }
+        }
+    }
+
+    Expr* primary() {
+        const auto token = current();
+        switch (token.kind) {
+        case TokenKind::Identifier:
+            advance();
+            return make_expr(ExprKind::Name, token.location, token);
+        case TokenKind::IntegerLiteral:
+        case TokenKind::BooleanLiteral:
+        case TokenKind::CharacterLiteral:
+        case TokenKind::StringLiteral:
+            advance();
+            return make_expr(ExprKind::Literal, token.location, token);
+        case TokenKind::LeftParen: {
+            advance();
+            auto node = make_expr(ExprKind::Parenthesized, token.location, token);
+            node->children.push_back(expression());
+            expect(TokenKind::RightParen, "expected ')' after expression");
+            return node;
+        }
+        default:
+            fail("expected an expression");
+        }
+    }
+
     std::unique_ptr<Decl> declaration() {
         const auto name = expect(TokenKind::Identifier, "expected declaration name");
         expect(TokenKind::Colon, "expected ':' after declaration name");
@@ -140,6 +283,9 @@ private:
         }
         auto result = std::make_unique<Decl>(DeclKind::Variable, name);
         result->type = variable_type(false);
+        if (match(TokenKind::Assign)) {
+            result->initializer = expression();
+        }
         expect(TokenKind::Semicolon, "expected ';' after variable declaration");
         return result;
     }
