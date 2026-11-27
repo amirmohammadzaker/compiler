@@ -15,7 +15,8 @@ constexpr Spelling words[] = {
     {"if", TokenKind::KwIf}, {"integer", TokenKind::KwInteger},
     {"print", TokenKind::KwPrint}, {"return", TokenKind::KwReturn},
     {"string", TokenKind::KwString}, {"void", TokenKind::KwVoid},
-    {"while", TokenKind::KwWhile}
+    {"while", TokenKind::KwWhile}, {"true", TokenKind::BooleanLiteral},
+    {"false", TokenKind::BooleanLiteral}
 };
 
 // Longer spellings take priority over their one-character prefixes.
@@ -111,9 +112,87 @@ private:
         return TokenKind::Identifier;
     }
 
+    bool matches(std::string_view spelling) const {
+        return text_.substr(offset_, spelling.size()) == spelling;
+    }
+
+    void advance(std::size_t count) {
+        for (std::size_t index = 0; index < count; ++index) {
+            advance();
+        }
+    }
+
+    bool at_line_end() const {
+        return peek() == '\r' || peek() == '\n';
+    }
+
+    TokenKind scan_line_comment() {
+        advance(2);
+        while (!at_end() && !at_line_end()) {
+            advance();
+        }
+        return TokenKind::LineComment;
+    }
+
+    TokenKind scan_block_comment() {
+        advance(2);
+        while (!at_end() && !matches("*/")) {
+            advance();
+        }
+        if (at_end()) {
+            return TokenKind::Invalid;
+        }
+        advance(2);
+        return TokenKind::BlockComment;
+    }
+
+    TokenKind scan_quoted() {
+        const char quote = peek();
+        advance();
+
+        std::size_t characters = 0;
+        bool ascii = true;
+        while (!at_end() && !at_line_end() && peek() != quote) {
+            if (peek() == '\\') {
+                advance();
+                if (at_end() || at_line_end()) {
+                    break;
+                }
+            }
+            ascii = ascii && static_cast<unsigned char>(peek()) > 0 &&
+                    static_cast<unsigned char>(peek()) <= 127;
+            ++characters;
+            advance();
+        }
+        if (peek() != quote) {
+            return TokenKind::Invalid;
+        }
+        advance();
+
+        if (!ascii || (quote == '\'' && characters != 1) || characters > 256) {
+            return TokenKind::Invalid;
+        }
+        return quote == '\'' ? TokenKind::CharacterLiteral : TokenKind::StringLiteral;
+    }
+
     TokenKind scan_token() {
         if (word_start(peek())) {
             return scan_word();
+        }
+        if (digit(peek())) {
+            do {
+                advance();
+            } while (digit(peek()));
+            return TokenKind::IntegerLiteral;
+        }
+        if (peek() == '"' || peek() == '\'') {
+            return scan_quoted();
+        }
+        if (matches("//")) {
+            return scan_line_comment();
+        }
+        if (matches("/*")) {
+            return scan_block_comment();
         }
         if (whitespace(peek())) {
             do {
@@ -122,10 +201,8 @@ private:
             return TokenKind::Whitespace;
         }
         for (const auto& spelling : symbols) {
-            if (text_.substr(offset_, spelling.text.size()) == spelling.text) {
-                for (std::size_t index = 0; index < spelling.text.size(); ++index) {
-                    advance();
-                }
+            if (matches(spelling.text)) {
+                advance(spelling.text.size());
                 return spelling.kind;
             }
         }

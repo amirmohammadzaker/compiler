@@ -9,7 +9,8 @@
 namespace bminor {
 
 enum class TokenKind {
-    End, Invalid, Whitespace, Identifier,
+    End, Invalid, Whitespace, LineComment, BlockComment, Identifier,
+    IntegerLiteral, BooleanLiteral, CharacterLiteral, StringLiteral,
     KwArray, KwBoolean, KwChar, KwElse, KwFor, KwFunction, KwIf,
     KwInteger, KwPrint, KwReturn, KwString, KwVoid, KwWhile,
     Plus, Minus, Star, Slash, Percent, Caret, Increment, Decrement, Bang,
