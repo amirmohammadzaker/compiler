@@ -1,16 +1,24 @@
 #include "highlight.hpp"
 
 #include <array>
+#include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <string_view>
+#include <vector>
 
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "Shell32.lib")
+#endif
 #endif
 
 namespace {
@@ -39,22 +47,22 @@ void print_diagnostics(const std::vector<bminor::Diagnostic>& diagnostics) {
     }
 }
 
-} // namespace
-
-int main(int argc, char** argv) {
-    if (argc == 2 && std::string_view(argv[1]) == "--help") {
+int run(const std::vector<std::filesystem::path>& arguments) {
+    if (arguments.size() == 1 && arguments.front() == "--help") {
         std::cout << usage;
         return EXIT_SUCCESS;
     }
 
-    const std::string_view format = argc == 3 ? argv[1] : "--ansi";
-    if ((argc != 2 && argc != 3) || (format != "--ansi" && format != "--html") ||
-        std::string_view(argv[argc - 1]).substr(0, 2) == "--") {
+    const bool ansi = arguments.size() != 2 || arguments.front() == "--ansi";
+    if ((arguments.size() != 1 && arguments.size() != 2) ||
+        (!ansi && arguments.front() != "--html") ||
+        arguments.back().u8string().compare(0, 2, "--") == 0) {
         std::cerr << usage;
         return EXIT_FAILURE;
     }
-    bminor::Source source{argv[argc - 1], {}};
-    std::ifstream input(source.file, std::ios::binary);
+    const auto& path = arguments.back();
+    bminor::Source source{path.u8string(), {}};
+    std::ifstream input(path, std::ios::binary);
     if (!input) {
         std::cerr << "Cannot read " << source.file << '\n';
         return EXIT_FAILURE;
@@ -73,7 +81,6 @@ int main(int argc, char** argv) {
     const auto parsed = bminor::parse(lexed);
     print_diagnostics(lexed.diagnostics);
     print_diagnostics(parsed.diagnostics);
-    const bool ansi = format == "--ansi";
     prepare_stdout(ansi);
     if (ansi) {
         bminor::render_ansi(std::cout, lexed, parsed);
@@ -87,3 +94,23 @@ int main(int argc, char** argv) {
     }
     return lexed.diagnostics.empty() && parsed.diagnostics.empty() ? EXIT_SUCCESS : EXIT_FAILURE;
 }
+
+} // namespace
+
+#ifdef _WIN32
+int main() {
+    int count = 0;
+    // The narrow CRT arguments can lose characters outside the Windows code page.
+    std::unique_ptr<wchar_t*, decltype(&LocalFree)> arguments(
+        CommandLineToArgvW(GetCommandLineW(), &count), &LocalFree);
+    if (!arguments) {
+        std::cerr << "Cannot read command-line arguments\n";
+        return EXIT_FAILURE;
+    }
+    return run(std::vector<std::filesystem::path>(arguments.get() + 1, arguments.get() + count));
+}
+#else
+int main(int argc, char** argv) {
+    return run(std::vector<std::filesystem::path>(argv + 1, argv + argc));
+}
+#endif
