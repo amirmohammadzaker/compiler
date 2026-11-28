@@ -1,5 +1,6 @@
 #include "parser.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace bminor {
@@ -425,7 +426,8 @@ private:
                 if (in_block && (at(TokenKind::RightBrace) || begins_function())) {
                     return;
                 }
-                if (position_ > start && (in_block ? begins_statement() : begins_declaration())) {
+                if (position_ > start && (in_block ? begins_statement() || at(TokenKind::KwElse)
+                                                   : begins_declaration())) {
                     return;
                 }
             }
@@ -460,6 +462,23 @@ private:
                     report_missing("expected '}' to close block");
                     complete();
                     continue;
+                }
+                if (at(TokenKind::KwElse)) {
+                    const auto enclosing_if = std::find_if(
+                        pending.rbegin(), pending.rend(), [](const Stmt* statement) {
+                            return statement->kind == StmtKind::If && statement->statements.empty();
+                        });
+                    if (enclosing_if != pending.rend()) {
+                        const auto* owner = *enclosing_if;
+                        // Close intervening blocks and leave 'else' for the owning if.
+                        while (pending.back() != owner) {
+                            if (pending.back()->kind == StmtKind::Block) {
+                                report_missing("expected '}' before 'else'");
+                            }
+                            complete();
+                        }
+                        continue;
+                    }
                 }
             } else if (!parent->statements.empty() &&
                        (parent->kind != StmtKind::If || parent->statements.size() == 2 ||

@@ -176,6 +176,60 @@ int main() {
     assert(next_function.diagnostics.size() == 2 && next_function.program.declarations.size() == 2);
     assert(next_function.program.declarations[1]->name.lexeme == "second");
 
+    const bminor::Source brace_before_else{
+        "brace-before-else.bminor",
+        "first: function void() = {\n"
+        "    if (true) {\n"
+        "        print 1;\n"
+        "    else { second(); }\n"
+        "    return;\n"
+        "}\n"
+        "second: function void() = { return; }\n"
+    };
+    const auto preserved_else = bminor::parse(bminor::lex(brace_before_else));
+    assert(preserved_else.diagnostics.size() == 1);
+    const auto& brace = preserved_else.diagnostics[0];
+    assert(brace.message == "expected '}' before 'else'" && brace.location.line == 4 &&
+           brace.location.column == 5 && !brace.points_to_token);
+    assert(preserved_else.program.declarations.size() == 2);
+    const auto& after_if = preserved_else.program.declarations[0]->body->statements;
+    assert(after_if.size() == 2 && after_if[1]->kind == StmtKind::Return);
+    assert(after_if[0]->kind == StmtKind::If && after_if[0]->statements.size() == 2);
+    const auto* else_body = after_if[0]->statements[1];
+    assert(else_body->kind == StmtKind::Block && else_body->statements.size() == 1);
+    assert(else_body->statements[0]->expressions[0]->kind == ExprKind::Call);
+
+    const bminor::Source nested_else{
+        "nested-else.bminor",
+        "f: function void() = { if (true) { if (false) { { print 1;\n"
+        "else { print 2; }\n"
+        "} else { print 3; } }\n"
+    };
+    const auto preserved_nested = bminor::parse(bminor::lex(nested_else));
+    assert(preserved_nested.diagnostics.size() == 2);
+    const auto* outer = preserved_nested.program.declarations[0]->body->statements[0];
+    const auto* inner = outer->statements[0]->statements[0];
+    assert(outer->kind == StmtKind::If && outer->statements.size() == 2);
+    assert(inner->kind == StmtKind::If && inner->statements.size() == 2);
+    assert(inner->statements[1]->statements[0]->expressions[0]->token.lexeme == "2");
+    assert(outer->statements[1]->statements[0]->expressions[0]->token.lexeme == "3");
+
+    const bminor::Source malformed_then{
+        "malformed-then.bminor",
+        "f: function void() = { if (true) { print @\nelse { return; } }"
+    };
+    const auto bad_then_lexed = bminor::lex(malformed_then);
+    const auto bad_then = bminor::parse(bad_then_lexed);
+    assert(bad_then_lexed.diagnostics.size() == 1 && bad_then.diagnostics.size() == 1);
+    assert(bad_then.program.declarations[0]->body->statements[0]->statements.size() == 2);
+
+    const bminor::Source stray_else{
+        "stray-else.bminor", "f: function void() = { else return; }"
+    };
+    const auto rejected_else = bminor::parse(bminor::lex(stray_else));
+    assert(rejected_else.diagnostics.size() == 1 && rejected_else.diagnostics[0].points_to_token);
+    assert(rejected_else.program.declarations[0]->body->statements[0]->kind == StmtKind::Return);
+
     constexpr std::size_t depth = 4096;
     std::string deep_source = "grouped: integer = " + std::string(depth, '(') +
                               "1" + std::string(depth, ')') + ";\n";

@@ -84,4 +84,16 @@ int main() {
     const auto second_call = highlighted.find(second_function + "()");
     assert(second_call != std::string::npos);
     assert(highlighted.find(second_function + ":", second_call) != std::string::npos);
+
+    const bminor::Source brace_before_else{
+        "brace-before-else.bminor",
+        "first: function void() = { if (true) { print 1;\nelse { second(); } }\n"
+        "second: function void() = { return; }\n"
+    };
+    const auto else_lexed = bminor::lex(brace_before_else);
+    const auto else_parsed = bminor::parse(else_lexed);
+    assert(else_parsed.diagnostics.size() == 1);
+    std::ostringstream else_web;
+    bminor::render_html(else_web, else_lexed, else_parsed);
+    assert(else_web.str().find("<span class=\"kw\">else</span>") != std::string::npos);
 }
