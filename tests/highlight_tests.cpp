@@ -44,4 +44,28 @@ int main() {
     assert(ansi.find(function, ansi.find(function) + function.size()) != std::string::npos);
     assert(ansi.find("value:") != std::string::npos);
     assert(ansi.find("\x1b[4;31m@\x1b[0m") != std::string::npos);
+
+    std::ostringstream web;
+    bminor::render_html(web, lexed, parsed);
+    const auto html = web.str();
+    assert(html.find("<style>") != std::string::npos);
+    assert(html.find("<pre>\n\r\n<span class=\"comment\">// Colors</span>") != std::string::npos);
+    const std::string html_function = "<span class=\"function\">show</span>";
+    const auto first = html.find(html_function);
+    assert(first != std::string::npos);
+    assert(html.find(html_function, first + html_function.size()) != std::string::npos);
+    assert(html.find("<span class=\"name\">value</span>") != std::string::npos);
+    assert(html.find("<span class=\"text\">&quot;&lt;&gt;&amp;&quot;</span>") != std::string::npos);
+    assert(html.find("<span class=\"error\">@</span>") != std::string::npos);
+
+    const bminor::Source recovery{
+        "recovery.bminor", "x: integer = ; f: function void() = { f(); }"
+    };
+    const auto recovery_lexed = bminor::lex(recovery);
+    const auto recovery_parsed = bminor::parse(recovery_lexed);
+    assert(recovery_lexed.diagnostics.empty() && recovery_parsed.diagnostics.size() == 1);
+    std::ostringstream recovery_web;
+    bminor::render_html(recovery_web, recovery_lexed, recovery_parsed);
+    assert(recovery_web.str().find("<span class=\"error\">;</span>") != std::string::npos);
+    assert(recovery_web.str().find("<span class=\"function\">f</span>") != std::string::npos);
 }

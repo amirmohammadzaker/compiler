@@ -1,6 +1,6 @@
 # B-Minor phase 1 language reference
 
-This is a local practice implementation of the compiler front end described in the course's phase 1 handout. The language reference is Appendix B of Douglas Thain's *Introduction to Compilers and Language Design*, second edition, printed pages 221–226. Chapter 6 describes the AST and the top-level declaration sequence.
+The phase 1 course project specifies a B-Minor compiler front end and syntax highlighter. The language reference is Appendix B of Douglas Thain's *Introduction to Compilers and Language Design*, second edition, printed pages 221–226. Chapter 6 describes the AST and the top-level declaration sequence.
 
 ## Lexical rules
 

@@ -1,9 +1,9 @@
 #include "highlight.hpp"
 
+#include <array>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
-#include <iterator>
 #include <string_view>
 
 #ifdef _WIN32
@@ -15,14 +15,16 @@
 
 namespace {
 
-constexpr std::string_view usage = "Usage: bminor [--ansi] SOURCE\n";
+constexpr std::string_view usage =
+    "Usage: bminor [--ansi | --html] SOURCE\n"
+    "Writes highlighted source to stdout and diagnostics to stderr.\n";
 
-void prepare_stdout() {
+void prepare_stdout([[maybe_unused]] bool ansi) {
 #ifdef _WIN32
     _setmode(_fileno(stdout), _O_BINARY);
     const auto console = GetStdHandle(STD_OUTPUT_HANDLE);
     DWORD mode = 0;
-    if (GetConsoleMode(console, &mode)) {
+    if (ansi && GetConsoleMode(console, &mode)) {
         SetConsoleMode(console, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
     }
 #endif
@@ -45,26 +47,39 @@ int main(int argc, char** argv) {
         return EXIT_SUCCESS;
     }
 
-    if (!(argc == 2 || (argc == 3 && std::string_view(argv[1]) == "--ansi"))) {
+    const std::string_view format = argc == 3 ? argv[1] : "--ansi";
+    if ((argc != 2 && argc != 3) || (format != "--ansi" && format != "--html") ||
+        std::string_view(argv[argc - 1]).substr(0, 2) == "--") {
         std::cerr << usage;
         return EXIT_FAILURE;
     }
-    const std::string path = argv[argc - 1];
-    std::ifstream input(path, std::ios::binary);
+    bminor::Source source{argv[argc - 1], {}};
+    std::ifstream input(source.file, std::ios::binary);
     if (!input) {
-        std::cerr << "Cannot read " << path << '\n';
+        std::cerr << "Cannot read " << source.file << '\n';
         return EXIT_FAILURE;
     }
-    const bminor::Source source{
-        path, std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>())
-    };
+    std::array<char, 4096> buffer;
+    while (input.read(buffer.data(), buffer.size())) {
+        source.text.append(buffer.data(), buffer.size());
+    }
+    if (!input.eof() || input.bad()) {
+        std::cerr << "Cannot finish reading " << source.file << '\n';
+        return EXIT_FAILURE;
+    }
+    source.text.append(buffer.data(), static_cast<std::size_t>(input.gcount()));
 
     const auto lexed = bminor::lex(source);
     const auto parsed = bminor::parse(lexed);
     print_diagnostics(lexed.diagnostics);
     print_diagnostics(parsed.diagnostics);
-    prepare_stdout();
-    bminor::render_ansi(std::cout, lexed, parsed);
+    const bool ansi = format == "--ansi";
+    prepare_stdout(ansi);
+    if (ansi) {
+        bminor::render_ansi(std::cout, lexed, parsed);
+    } else {
+        bminor::render_html(std::cout, lexed, parsed);
+    }
     std::cout.flush();
     if (!std::cout) {
         std::cerr << "Cannot write highlighted output\n";

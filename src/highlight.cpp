@@ -161,6 +161,35 @@ std::string_view ansi_style(Style style) {
     return {};
 }
 
+std::string_view html_class(Style style) {
+    switch (style) {
+    case Style::Keyword:  return "kw";
+    case Style::Type:     return "type";
+    case Style::Variable: return "name";
+    case Style::Function: return "function";
+    case Style::Number:   return "lit";
+    case Style::Text:     return "text";
+    case Style::Operator: return "op";
+    case Style::Comment:  return "comment";
+    case Style::Error:    return "error";
+    case Style::Plain:    return {};
+    }
+    return {};
+}
+
+void write_escaped(std::ostream& output, std::string_view text) {
+    for (const char character : text) {
+        switch (character) {
+        case '&': output << "&amp;"; break;
+        case '<': output << "&lt;"; break;
+        case '>': output << "&gt;"; break;
+        case '"': output << "&quot;"; break;
+        case '\'': output << "&#39;"; break;
+        default: output.put(character); break;
+        }
+    }
+}
+
 } // namespace
 
 void render_ansi(std::ostream& output, const LexResult& lexed, const ParseResult& parsed) {
@@ -176,6 +205,47 @@ void render_ansi(std::ostream& output, const LexResult& lexed, const ParseResult
             output << style << token.lexeme << "\x1b[0m";
         }
     }
+}
+
+void render_html(std::ostream& output, const LexResult& lexed, const ParseResult& parsed) {
+    const Roles roles(parsed);
+    output << R"HTML(<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B-Minor source</title>
+<style>
+body { color: #e6edf3; background: #151b23; margin: 1.5rem; }
+pre { overflow: auto; tab-size: 4; font: 1rem/1.5 monospace; }
+.kw { color: #8ab9ff; font-weight: bold; }
+.type { color: #7bded1; }
+.function { color: #ffdb7a; }
+.lit { color: #ffb578; }
+.text { color: #a9d993; }
+.op { color: #d6dce5; }
+.comment { color: #9aa7ba; font-style: italic; }
+.error { color: #ffa4a4; text-decoration: underline; }
+</style>
+</head>
+<body>
+<pre>
+)HTML";
+    // HTML parsers discard the first line feed immediately after a pre tag.
+    for (const auto& token : lexed.tokens) {
+        if (token.kind == TokenKind::End) {
+            break;
+        }
+        const auto css_class = html_class(classify(token, roles));
+        if (!css_class.empty()) {
+            output << "<span class=\"" << css_class << "\">";
+        }
+        write_escaped(output, token.lexeme);
+        if (!css_class.empty()) {
+            output << "</span>";
+        }
+    }
+    output << "</pre>\n</body>\n</html>\n";
 }
 
 } // namespace bminor

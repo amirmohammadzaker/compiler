@@ -1,0 +1,14 @@
+// Print a fixed array with a for loop.
+values: array [3] integer = {2, 4, 8};
+
+show: function void(items: array [] integer, size: integer) = {
+    i: integer = 0;
+    for (i = 0; i < size; i++) {
+        print "item: ", items[i], '\n';
+    }
+}
+
+main: function integer() = {
+    show(values, 3);
+    return 0;
+}
