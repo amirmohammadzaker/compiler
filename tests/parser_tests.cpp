@@ -146,13 +146,93 @@ int main() {
     assert(open.diagnostics.size() == 1);
     assert(open.program.declarations[0]->body->statements.size() == 1);
 
-    const bminor::Source deep{
-        "deep.bminor", "n: integer = " + std::string(600, '!') + "true; keep: integer;"
+    const bminor::Source missing_delimiters{
+        "delimiters.bminor",
+        "first: function void() = {\n"
+        "    print 1\n"
+        "    second();\n"
+        "    if (true) print 2\n"
+        "    else print 3;\n"
+        "second: function void() = { return; }\n"
     };
-    const auto limited = bminor::parse(bminor::lex(deep));
-    assert(limited.diagnostics.size() == 1);
-    assert(limited.diagnostics[0].message == "syntax nesting is too deep");
-    assert(limited.program.declarations[0]->name.lexeme == "keep");
+    const auto repaired = bminor::parse(bminor::lex(missing_delimiters));
+    assert(repaired.diagnostics.size() == 3);
+    assert(repaired.diagnostics[0].location.line == 3 && !repaired.diagnostics[0].points_to_token);
+    assert(repaired.diagnostics[1].location.line == 5 && !repaired.diagnostics[1].points_to_token);
+    assert(repaired.diagnostics[2].location.line == 6 && !repaired.diagnostics[2].points_to_token);
+    assert(repaired.program.declarations.size() == 2);
+    const auto& first_body = repaired.program.declarations[0]->body->statements;
+    assert(first_body.size() == 3 && first_body[0]->kind == StmtKind::Print);
+    assert(first_body[1]->expressions[0]->kind == ExprKind::Call);
+    assert(first_body[2]->statements.size() == 2);
+    assert(repaired.program.declarations[1]->name.lexeme == "second" &&
+           repaired.program.declarations[1]->kind == DeclKind::FunctionDefinition);
+
+    const bminor::Source missing_if_body{
+        "missing-body.bminor", "first: function void() = { if (true)\n"
+        "second: function void() = { return; }\n"
+    };
+    const auto next_function = bminor::parse(bminor::lex(missing_if_body));
+    assert(next_function.diagnostics.size() == 2 && next_function.program.declarations.size() == 2);
+    assert(next_function.program.declarations[1]->name.lexeme == "second");
+
+    constexpr std::size_t depth = 4096;
+    std::string deep_source = "grouped: integer = " + std::string(depth, '(') +
+                              "1" + std::string(depth, ')') + ";\n";
+    deep_source += "prefixed: boolean = " + std::string(depth, '!') + "true;\n";
+    deep_source += "nested: integer = ";
+    for (std::size_t index = 0; index < depth; ++index) {
+        deep_source += "value = 1 + f(items[";
+    }
+    deep_source += "0";
+    for (std::size_t index = 0; index < depth; ++index) {
+        deep_source += "])";
+    }
+    deep_source += ";\narray_value: ";
+    for (std::size_t index = 0; index < depth; ++index) {
+        deep_source += "array [1] ";
+    }
+    deep_source += "integer = " + std::string(depth, '{') + "1" + std::string(depth, '}') + ";\n";
+    deep_source += "body: function void() = {" + std::string(depth, '{');
+    for (std::size_t index = 0; index < depth; ++index) {
+        deep_source += "if (true) ";
+    }
+    deep_source += "return;" + std::string(depth + 1, '}');
+
+    const bminor::Source deep{"deep.bminor", std::move(deep_source)};
+    const auto deep_parsed = bminor::parse(bminor::lex(deep));
+    assert(deep_parsed.diagnostics.empty() && deep_parsed.program.declarations.size() == 5);
+    const auto* grouped_expr = deep_parsed.program.declarations[0]->initializer;
+    const auto* prefix_expr = deep_parsed.program.declarations[1]->initializer;
+    const auto* array_type = deep_parsed.program.declarations[3]->type;
+    const auto* array_init = deep_parsed.program.declarations[3]->initializer;
+    const auto* body_node = deep_parsed.program.declarations[4]->body;
+    for (std::size_t index = 0; index < depth; ++index) {
+        assert(grouped_expr->kind == ExprKind::Parenthesized && prefix_expr->kind == ExprKind::Prefix);
+        assert(array_type->kind == TokenKind::KwArray && array_init->kind == ExprKind::Initializer);
+        assert(body_node->kind == StmtKind::Block);
+        grouped_expr = grouped_expr->children[0];
+        prefix_expr = prefix_expr->children[0];
+        array_type = array_type->element;
+        array_init = array_init->children[0];
+        body_node = body_node->statements[0];
+    }
+    assert(grouped_expr->kind == ExprKind::Literal && prefix_expr->kind == ExprKind::Literal);
+    assert(array_type->kind == TokenKind::KwInteger && array_init->kind == ExprKind::Literal);
+    assert(body_node->kind == StmtKind::Block);
+    body_node = body_node->statements[0];
+    for (std::size_t index = 0; index < depth; ++index) {
+        assert(body_node->kind == StmtKind::If);
+        body_node = body_node->statements[0];
+    }
+    assert(body_node->kind == StmtKind::Return);
+
+    const bminor::Source malformed_depth{
+        "malformed-depth.bminor", "bad: integer = " + std::string(depth, '(') + "1; keep: integer;"
+    };
+    const auto continued = bminor::parse(bminor::lex(malformed_depth));
+    assert(continued.diagnostics.size() == 1 && continued.program.declarations.size() == 1);
+    assert(continued.program.declarations[0]->name.lexeme == "keep");
 
     std::string chain = "long_value: integer = ";
     for (int term = 0; term < 30000; ++term) {

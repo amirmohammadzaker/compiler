@@ -1,7 +1,5 @@
 #include "parser.hpp"
 
-#include <algorithm>
-#include <initializer_list>
 #include <utility>
 
 namespace bminor {
@@ -10,18 +8,6 @@ namespace {
 struct ParseError {
     Diagnostic diagnostic;
     bool already_reported;
-};
-
-class Nesting {
-public:
-    explicit Nesting(std::size_t& level) : level_(level) { ++level_; }
-    ~Nesting() { --level_; }
-
-    Nesting(const Nesting&) = delete;
-    Nesting& operator=(const Nesting&) = delete;
-
-private:
-    std::size_t& level_;
 };
 
 bool is_trivia(TokenKind kind) {
@@ -33,6 +19,55 @@ bool is_atomic_type(TokenKind kind) {
     return kind == TokenKind::KwInteger || kind == TokenKind::KwBoolean ||
            kind == TokenKind::KwChar || kind == TokenKind::KwString;
 }
+
+bool is_literal(TokenKind kind) {
+    return kind == TokenKind::IntegerLiteral || kind == TokenKind::BooleanLiteral ||
+           kind == TokenKind::CharacterLiteral || kind == TokenKind::StringLiteral;
+}
+
+bool begins_expression(TokenKind kind) {
+    return is_literal(kind) || kind == TokenKind::Identifier ||
+           kind == TokenKind::LeftParen || kind == TokenKind::Minus || kind == TokenKind::Bang;
+}
+
+struct BinaryOperator {
+    int precedence;
+    bool right_associative = false;
+};
+
+BinaryOperator binary_operator(TokenKind kind) {
+    switch (kind) {
+    case TokenKind::Assign:       return {1, true};
+    case TokenKind::Or:           return {2};
+    case TokenKind::And:          return {3};
+    case TokenKind::Equal:
+    case TokenKind::NotEqual:     return {4};
+    case TokenKind::Less:
+    case TokenKind::LessEqual:
+    case TokenKind::Greater:
+    case TokenKind::GreaterEqual: return {5};
+    case TokenKind::Plus:
+    case TokenKind::Minus:        return {6};
+    case TokenKind::Star:
+    case TokenKind::Slash:
+    case TokenKind::Percent:      return {7};
+    case TokenKind::Caret:        return {8, true};
+    default:                      return {0};
+    }
+}
+
+struct PendingOperator {
+    Token token;
+    int precedence;
+    bool prefix = false;
+};
+
+struct ExpressionFrame {
+    Expr* enclosure;
+    // Operators below this index belong to the outer expression.
+    std::size_t operator_base;
+    bool needs_operand = true;
+};
 
 class Parser {
 public:
@@ -56,27 +91,32 @@ public:
             }
         }
         program.expression_storage = std::move(expressions_);
+        program.type_storage = std::move(types_);
+        program.statement_storage = std::move(statements_);
         return {std::move(program), std::move(diagnostics_)};
     }
 
 private:
     std::vector<Token> tokens_;
     std::vector<std::unique_ptr<Expr>> expressions_;
+    std::vector<std::unique_ptr<Type>> types_;
+    std::vector<std::unique_ptr<Stmt>> statements_;
+    std::size_t position_ = 0;
+    std::vector<Diagnostic> diagnostics_;
 
     Expr* make_expr(ExprKind kind, Location start, const Token& token) {
         expressions_.push_back(std::make_unique<Expr>(kind, start, token));
         return expressions_.back().get();
     }
-    std::size_t position_ = 0;
-    std::size_t depth_ = 0;
-    std::vector<Diagnostic> diagnostics_;
 
-    Nesting descend() {
-        constexpr std::size_t max_depth = 512;
-        if (depth_ >= max_depth) {
-            fail("syntax nesting is too deep");
-        }
-        return Nesting(depth_);
+    Type* make_type(const Token& keyword) {
+        types_.push_back(std::make_unique<Type>(keyword));
+        return types_.back().get();
+    }
+
+    Stmt* make_stmt(StmtKind kind, Location start) {
+        statements_.push_back(std::make_unique<Stmt>(kind, start));
+        return statements_.back().get();
     }
 
     const Token& current() const {
@@ -115,26 +155,28 @@ private:
         return advance();
     }
 
-    std::unique_ptr<Type> atomic_type(bool allows_void) {
+    Type* atomic_type(bool allows_void) {
         if (!is_atomic_type(current().kind) && !(allows_void && at(TokenKind::KwVoid))) {
             fail(allows_void ? "expected a return type" : "expected a variable type");
         }
-        return std::make_unique<Type>(advance());
+        return make_type(advance());
     }
 
-    std::unique_ptr<Type> variable_type(bool allows_unsized) {
-        const auto nesting = descend();
-        if (!at(TokenKind::KwArray)) {
-            return atomic_type(false);
+    Type* variable_type(bool allows_unsized) {
+        Type* root = nullptr;
+        Type** next = &root;
+        while (at(TokenKind::KwArray)) {
+            auto* type = make_type(advance());
+            expect(TokenKind::LeftBracket, "expected '[' after 'array'");
+            if (!allows_unsized || !at(TokenKind::RightBracket)) {
+                type->size = expression();
+            }
+            expect(TokenKind::RightBracket, "expected ']' after array size");
+            *next = type;
+            next = &type->element;
         }
-        auto type = std::make_unique<Type>(advance());
-        expect(TokenKind::LeftBracket, "expected '[' after 'array'");
-        if (!allows_unsized || !at(TokenKind::RightBracket)) {
-            type->size = expression();
-        }
-        expect(TokenKind::RightBracket, "expected ']' after array size");
-        type->element = variable_type(allows_unsized);
-        return type;
+        *next = atomic_type(false);
+        return root;
     }
 
     Parameter parameter() {
@@ -163,149 +205,120 @@ private:
         return result;
     }
 
+    void reduce(std::vector<PendingOperator>& operators, std::vector<Expr*>& operands) {
+        const auto op = operators.back();
+        operators.pop_back();
+        auto* right = operands.back();
+        operands.pop_back();
+        if (op.prefix) {
+            auto* node = make_expr(ExprKind::Prefix, op.token.location, op.token);
+            node->children.push_back(right);
+            operands.push_back(node);
+        } else {
+            auto* left = operands.back();
+            auto* node = make_expr(ExprKind::Binary, left->location, op.token);
+            node->children = {left, right};
+            operands.back() = node;
+        }
+    }
+
     Expr* expression() {
-        return assignment();
-    }
+        std::vector<Expr*> operands;
+        std::vector<PendingOperator> operators;
+        std::vector<ExpressionFrame> frames{{nullptr, 0}};
+        while (true) {
+            auto& frame = frames.back();
+            auto* enclosure = frame.enclosure;
+            const auto kind = current().kind;
+            const bool empty_call = frame.needs_operand && enclosure &&
+                enclosure->kind == ExprKind::Call && enclosure->children.size() == 1 &&
+                at(TokenKind::RightParen) && operators.size() == frame.operator_base;
 
-    Expr* assignment() {
-        const auto nesting = descend();
-        auto left = logical_or();
-        if (at(TokenKind::Assign)) {
-            const auto op = advance();
-            auto right = assignment();
-            return binary(left, op, right);
+            if (frame.needs_operand && !empty_call) {
+                if (kind == TokenKind::Minus || kind == TokenKind::Bang) {
+                    constexpr int prefix_precedence = 9;
+                    operators.push_back({advance(), prefix_precedence, true});
+                } else if (kind == TokenKind::LeftParen) {
+                    const auto opener = advance();
+                    auto* group = make_expr(ExprKind::Parenthesized, opener.location, opener);
+                    frames.push_back({group, operators.size()});
+                } else {
+                    if (kind != TokenKind::Identifier && !is_literal(kind)) {
+                        fail("expected an expression");
+                    }
+                    const auto token = advance();
+                    const auto node_kind =
+                        kind == TokenKind::Identifier ? ExprKind::Name : ExprKind::Literal;
+                    operands.push_back(make_expr(node_kind, token.location, token));
+                    frame.needs_operand = false;
+                }
+                continue;
+            }
+
+            if (!empty_call) {
+                // A postfix operator binds before any pending prefix or infix operator.
+                if (kind == TokenKind::LeftParen || kind == TokenKind::LeftBracket) {
+                    const auto opener = advance();
+                    auto* base = operands.back();
+                    operands.pop_back();
+                    const auto node_kind =
+                        kind == TokenKind::LeftParen ? ExprKind::Call : ExprKind::Index;
+                    auto* postfix = make_expr(node_kind, base->location, opener);
+                    postfix->children.push_back(base);
+                    frames.push_back({postfix, operators.size()});
+                    continue;
+                }
+                if (kind == TokenKind::Increment || kind == TokenKind::Decrement) {
+                    const auto op = advance();
+                    auto* base = operands.back();
+                    auto* postfix = make_expr(ExprKind::Postfix, base->location, op);
+                    postfix->children.push_back(base);
+                    operands.back() = postfix;
+                    continue;
+                }
+                const auto infix = binary_operator(kind);
+                if (infix.precedence != 0) {
+                    while (operators.size() > frame.operator_base &&
+                           (operators.back().precedence > infix.precedence ||
+                            (operators.back().precedence == infix.precedence && !infix.right_associative))) {
+                        reduce(operators, operands);
+                    }
+                    operators.push_back({advance(), infix.precedence});
+                    frame.needs_operand = true;
+                    continue;
+                }
+
+                while (operators.size() > frame.operator_base) {
+                    reduce(operators, operands);
+                }
+                if (!enclosure) {
+                    return operands.back();
+                }
+                enclosure->children.push_back(operands.back());
+                operands.pop_back();
+            }
+
+            if (enclosure->kind == ExprKind::Call && match(TokenKind::Comma)) {
+                frame.needs_operand = true;
+                continue;
+            }
+            if (enclosure->kind == ExprKind::Index) {
+                expect(TokenKind::RightBracket, "expected ']' after index");
+            } else if (enclosure->kind == ExprKind::Call) {
+                expect(TokenKind::RightParen, "expected ')' after arguments");
+            } else {
+                expect(TokenKind::RightParen, "expected ')' after expression");
+            }
+            frames.pop_back();
+            operands.push_back(enclosure);
+            frames.back().needs_operand = false;
         }
-        return left;
-    }
-
-    using ExprRule = Expr* (Parser::*)();
-
-    Expr* binary(Expr* left, const Token& op,
-                                 Expr* right) {
-        auto node = make_expr(ExprKind::Binary, left->location, op);
-        node->children.push_back(left);
-        node->children.push_back(right);
-        return node;
-    }
-
-    Expr* left_associative(ExprRule operand,
-                                           std::initializer_list<TokenKind> operators) {
-        auto left = (this->*operand)();
-        while (std::find(operators.begin(), operators.end(), current().kind) != operators.end()) {
-            const auto op = advance();
-            auto right = (this->*operand)();
-            left = binary(left, op, right);
-        }
-        return left;
-    }
-
-    Expr* logical_or() {
-        return left_associative(&Parser::logical_and, {TokenKind::Or});
-    }
-
-    Expr* logical_and() {
-        return left_associative(&Parser::equality, {TokenKind::And});
-    }
-
-    Expr* equality() {
-        return left_associative(&Parser::comparison, {TokenKind::Equal, TokenKind::NotEqual});
-    }
-
-    Expr* comparison() {
-        return left_associative(&Parser::addition,
-                                {TokenKind::Less, TokenKind::LessEqual, TokenKind::Greater,
-                                 TokenKind::GreaterEqual});
-    }
-
-    Expr* addition() {
-        return left_associative(&Parser::multiplication, {TokenKind::Plus, TokenKind::Minus});
-    }
-
-    Expr* multiplication() {
-        return left_associative(&Parser::power,
-                                {TokenKind::Star, TokenKind::Slash, TokenKind::Percent});
-    }
-
-    Expr* power() {
-        const auto nesting = descend();
-        auto left = prefix();
-        if (at(TokenKind::Caret)) {
-            const auto op = advance();
-            auto right = power();
-            return binary(left, op, right);
-        }
-        return left;
-    }
-
-    Expr* prefix() {
-        const auto nesting = descend();
-        if (at(TokenKind::Minus) || at(TokenKind::Bang)) {
-            const auto op = advance();
-            auto node = make_expr(ExprKind::Prefix, op.location, op);
-            node->children.push_back(prefix());
-            return node;
-        }
-        return postfix();
     }
 
     void append_expression_list(std::vector<Expr*>& values) {
         do {
             values.push_back(expression());
         } while (match(TokenKind::Comma));
-    }
-
-    Expr* postfix() {
-        auto base = primary();
-        while (true) {
-            if (at(TokenKind::LeftParen)) {
-                const auto opener = advance();
-                auto call = make_expr(ExprKind::Call, base->location, opener);
-                call->children.push_back(base);
-                if (!at(TokenKind::RightParen)) {
-                    append_expression_list(call->children);
-                }
-                expect(TokenKind::RightParen, "expected ')' after arguments");
-                base = call;
-            } else if (at(TokenKind::LeftBracket)) {
-                const auto opener = advance();
-                auto index = make_expr(ExprKind::Index, base->location, opener);
-                index->children.push_back(base);
-                index->children.push_back(expression());
-                expect(TokenKind::RightBracket, "expected ']' after index");
-                base = index;
-            } else if (at(TokenKind::Increment) || at(TokenKind::Decrement)) {
-                const auto op = advance();
-                auto update = make_expr(ExprKind::Postfix, base->location, op);
-                update->children.push_back(base);
-                base = update;
-            } else {
-                return base;
-            }
-        }
-    }
-
-    Expr* primary() {
-        const auto token = current();
-        switch (token.kind) {
-        case TokenKind::Identifier:
-            advance();
-            return make_expr(ExprKind::Name, token.location, token);
-        case TokenKind::IntegerLiteral:
-        case TokenKind::BooleanLiteral:
-        case TokenKind::CharacterLiteral:
-        case TokenKind::StringLiteral:
-            advance();
-            return make_expr(ExprKind::Literal, token.location, token);
-        case TokenKind::LeftParen: {
-            advance();
-            auto node = make_expr(ExprKind::Parenthesized, token.location, token);
-            node->children.push_back(expression());
-            expect(TokenKind::RightParen, "expected ')' after expression");
-            return node;
-        }
-        default:
-            fail("expected an expression");
-        }
     }
 
     std::unique_ptr<Decl> declaration(bool allows_function = true) {
@@ -319,26 +332,50 @@ private:
         if (match(TokenKind::Assign)) {
             result->initializer = initializer();
         }
-        expect(TokenKind::Semicolon, "expected ';' after variable declaration");
+        const char* message = "expected ';' after variable declaration";
+        if (allows_function) {
+            expect(TokenKind::Semicolon, message);
+        } else {
+            finish_statement(message);
+        }
         return result;
     }
 
+    Expr* open_initializer() {
+        const auto open = advance();
+        return make_expr(ExprKind::Initializer, open.location, open);
+    }
+
     Expr* initializer() {
-        const auto nesting = descend();
         if (!at(TokenKind::LeftBrace)) {
             return expression();
         }
-        const auto open = advance();
-        auto list = make_expr(ExprKind::Initializer, open.location, open);
-        do {
-            list->children.push_back(initializer());
-        } while (match(TokenKind::Comma));
-        expect(TokenKind::RightBrace, "expected '}' after initializer list");
-        return list;
+        auto* root = open_initializer();
+        std::vector<Expr*> lists{root};
+        while (true) {
+            if (at(TokenKind::LeftBrace)) {
+                auto* nested = open_initializer();
+                lists.back()->children.push_back(nested);
+                lists.push_back(nested);
+                continue;
+            }
+            lists.back()->children.push_back(expression());
+            while (!match(TokenKind::Comma)) {
+                expect(TokenKind::RightBrace, "expected '}' after initializer list");
+                lists.pop_back();
+                if (lists.empty()) {
+                    return root;
+                }
+            }
+        }
     }
 
     bool begins_declaration() const {
         return at(TokenKind::Identifier) && tokens_[position_ + 1].kind == TokenKind::Colon;
+    }
+
+    bool begins_function() const {
+        return begins_declaration() && tokens_[position_ + 2].kind == TokenKind::KwFunction;
     }
 
     bool begins_statement() const {
@@ -346,13 +383,29 @@ private:
                at(TokenKind::KwFor) || at(TokenKind::KwReturn) || at(TokenKind::KwPrint);
     }
 
+    void report_missing(const char* message) {
+        diagnostics_.push_back({DiagnosticStage::Parser, current().location, message, false});
+    }
+
+    void finish_statement(const char* message) {
+        if (match(TokenKind::Semicolon)) {
+            return;
+        }
+        const bool starts_on_new_line = current().location.line > tokens_[position_ - 1].location.line;
+        if (at(TokenKind::End) || at(TokenKind::RightBrace) || at(TokenKind::KwElse) ||
+            begins_statement() || (starts_on_new_line && begins_expression(current().kind))) {
+            report_missing(message);
+            return;
+        }
+        fail(message);
+    }
+
     void recover(ParseError error, std::size_t start, bool in_block) {
         if (!error.already_reported) {
             diagnostics_.push_back(std::move(error.diagnostic));
         }
 
-        // Skip over braces belonging to the rejected construct, not the block
-        // that owns this loop.
+        // Ignore brace boundaries within the abandoned construct.
         std::size_t braces = 0;
         const auto count_brace = [&braces](TokenKind kind) {
             if (kind == TokenKind::LeftBrace) {
@@ -369,7 +422,7 @@ private:
                 if (match(TokenKind::Semicolon)) {
                     return;
                 }
-                if (in_block && at(TokenKind::RightBrace)) {
+                if (in_block && (at(TokenKind::RightBrace) || begins_function())) {
                     return;
                 }
                 if (position_ > start && (in_block ? begins_statement() : begins_declaration())) {
@@ -380,38 +433,76 @@ private:
         }
     }
 
-    std::unique_ptr<Stmt> block() {
+    Stmt* open_block() {
         const auto open = expect(TokenKind::LeftBrace, "expected '{' to start block");
-        auto result = std::make_unique<Stmt>(StmtKind::Block, open.location);
-        while (!at(TokenKind::RightBrace) && !at(TokenKind::End)) {
+        return make_stmt(StmtKind::Block, open.location);
+    }
+
+    Stmt* block() {
+        auto* root = open_block();
+        std::vector<Stmt*> pending{root};
+        const auto complete = [&pending] {
+            auto* finished = pending.back();
+            pending.pop_back();
+            if (!pending.empty()) {
+                pending.back()->statements.push_back(finished);
+            }
+        };
+
+        while (!pending.empty()) {
+            auto* parent = pending.back();
+            if (parent->kind == StmtKind::Block) {
+                if (match(TokenKind::RightBrace)) {
+                    complete();
+                    continue;
+                }
+                if (at(TokenKind::End) || begins_function()) {
+                    report_missing("expected '}' to close block");
+                    complete();
+                    continue;
+                }
+            } else if (!parent->statements.empty() &&
+                       (parent->kind != StmtKind::If || parent->statements.size() == 2 ||
+                        !match(TokenKind::KwElse))) {
+                complete();
+                continue;
+            } else if (at(TokenKind::End) || begins_function()) {
+                report_missing("expected a statement body");
+                pending.pop_back();
+                continue;
+            }
+
             const auto start = position_;
             try {
-                result->statements.push_back(statement());
+                auto* child = statement_head();
+                if (child->kind == StmtKind::Block || child->kind == StmtKind::If ||
+                    child->kind == StmtKind::For) {
+                    pending.push_back(child);
+                } else {
+                    parent->statements.push_back(child);
+                }
             } catch (ParseError& error) {
+                // Drop a control statement with an invalid unbraced body, then
+                // resume at the nearest block that can accept another statement.
+                while (pending.back()->kind != StmtKind::Block) {
+                    pending.pop_back();
+                }
                 recover(std::move(error), start, true);
             }
         }
-        if (!match(TokenKind::RightBrace)) {
-            diagnostics_.push_back({DiagnosticStage::Parser, current().location,
-                                    "expected '}' to close block"});
-        }
-        return result;
+        return root;
     }
 
-    std::unique_ptr<Stmt> if_statement(const Token& keyword) {
-        auto result = std::make_unique<Stmt>(StmtKind::If, keyword.location);
+    Stmt* if_head(const Token& keyword) {
+        auto* result = make_stmt(StmtKind::If, keyword.location);
         expect(TokenKind::LeftParen, "expected '(' after 'if'");
         result->expressions.push_back(expression());
         expect(TokenKind::RightParen, "expected ')' after condition");
-        result->statements.push_back(statement());
-        if (match(TokenKind::KwElse)) {
-            result->statements.push_back(statement());
-        }
         return result;
     }
 
-    std::unique_ptr<Stmt> for_statement(const Token& keyword) {
-        auto result = std::make_unique<Stmt>(StmtKind::For, keyword.location);
+    Stmt* for_head(const Token& keyword) {
+        auto* result = make_stmt(StmtKind::For, keyword.location);
         expect(TokenKind::LeftParen, "expected '(' after 'for'");
         for (int clause = 0; clause < 2; ++clause) {
             result->expressions.push_back(at(TokenKind::Semicolon) ? nullptr : expression());
@@ -419,44 +510,45 @@ private:
         }
         result->expressions.push_back(at(TokenKind::RightParen) ? nullptr : expression());
         expect(TokenKind::RightParen, "expected ')' after for clauses");
-        result->statements.push_back(statement());
         return result;
     }
 
-    std::unique_ptr<Stmt> statement() {
-        const auto nesting = descend();
+    // Blocks and control statements are returned before parsing their bodies.
+    Stmt* statement_head() {
         const auto start = current();
         if (at(TokenKind::LeftBrace)) {
-            return block();
+            return open_block();
         }
         if (begins_declaration()) {
-            auto result = std::make_unique<Stmt>(StmtKind::Declaration, start.location);
+            auto* result = make_stmt(StmtKind::Declaration, start.location);
             result->declaration = declaration(false);
             return result;
         }
         if (match(TokenKind::KwIf)) {
-            return if_statement(start);
+            return if_head(start);
         }
         if (match(TokenKind::KwFor)) {
-            return for_statement(start);
+            return for_head(start);
         }
         if (match(TokenKind::KwPrint)) {
-            auto result = std::make_unique<Stmt>(StmtKind::Print, start.location);
+            auto* result = make_stmt(StmtKind::Print, start.location);
             append_expression_list(result->expressions);
-            expect(TokenKind::Semicolon, "expected ';' after print");
+            finish_statement("expected ';' after print");
             return result;
         }
         if (match(TokenKind::KwReturn)) {
-            auto result = std::make_unique<Stmt>(StmtKind::Return, start.location);
-            if (!at(TokenKind::Semicolon)) {
+            auto* result = make_stmt(StmtKind::Return, start.location);
+            if (begins_expression(current().kind)) {
                 result->expressions.push_back(expression());
+            } else if (at(TokenKind::Invalid)) {
+                fail("expected an expression");
             }
-            expect(TokenKind::Semicolon, "expected ';' after return");
+            finish_statement("expected ';' after return");
             return result;
         }
-        auto result = std::make_unique<Stmt>(StmtKind::Expression, start.location);
+        auto* result = make_stmt(StmtKind::Expression, start.location);
         result->expressions.push_back(expression());
-        expect(TokenKind::Semicolon, "expected ';' after expression");
+        finish_statement("expected ';' after expression");
         return result;
     }
 };

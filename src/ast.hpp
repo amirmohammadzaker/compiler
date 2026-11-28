@@ -33,14 +33,14 @@ struct Type : SyntaxNode {
 
     TokenKind kind;
     Expr* size = nullptr;
-    std::unique_ptr<Type> element;
+    Type* element = nullptr;
 };
 
 struct Parameter : SyntaxNode {
     explicit Parameter(const Token& name) : SyntaxNode(name.location), name(name) {}
 
     Token name;
-    std::unique_ptr<Type> type;
+    Type* type = nullptr;
 };
 
 enum class DeclKind { Variable, FunctionPrototype, FunctionDefinition };
@@ -51,10 +51,10 @@ struct Decl : SyntaxNode {
 
     DeclKind kind;
     Token name;
-    std::unique_ptr<Type> type;
+    Type* type = nullptr;
     std::vector<Parameter> parameters;
     Expr* initializer = nullptr;
-    std::unique_ptr<Stmt> body;
+    Stmt* body = nullptr;
 };
 
 enum class StmtKind { Block, Declaration, Expression, If, For, Print, Return };
@@ -66,14 +66,16 @@ struct Stmt : SyntaxNode {
     std::unique_ptr<Decl> declaration;
     // For loops preserve all three header slots, including omitted expressions.
     std::vector<Expr*> expressions;
-    std::vector<std::unique_ptr<Stmt>> statements;
+    std::vector<Stmt*> statements;
 };
 
 struct Program : SyntaxNode {
     explicit Program(Location start) : SyntaxNode(start) {}
 
-    // Flat ownership keeps long left-associative expression chains safe to destroy.
+    // Nodes have stable addresses and are destroyed without walking recursive links.
     std::vector<std::unique_ptr<Expr>> expression_storage;
+    std::vector<std::unique_ptr<Type>> type_storage;
+    std::vector<std::unique_ptr<Stmt>> statement_storage;
     std::vector<std::unique_ptr<Decl>> declarations;
 };
 

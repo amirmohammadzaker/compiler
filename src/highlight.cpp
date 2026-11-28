@@ -14,7 +14,9 @@ class Roles {
 public:
     explicit Roles(const ParseResult& parsed) {
         for (const auto& error : parsed.diagnostics) {
-            errors_.insert(error.location.offset);
+            if (error.points_to_token) {
+                errors_.insert(error.location.offset);
+            }
         }
         for (const auto& declaration : parsed.program.declarations) {
             visit(*declaration);
@@ -58,7 +60,7 @@ private:
     }
 
     void visit(const Type* type) {
-        for (; type; type = type->element.get()) {
+        for (; type; type = type->element) {
             visit(type->size);
         }
     }
@@ -67,9 +69,9 @@ private:
         if (declaration.kind != DeclKind::Variable) {
             functions_.insert(declaration.name.location.offset);
         }
-        visit(declaration.type.get());
+        visit(declaration.type);
         for (const auto& parameter : declaration.parameters) {
-            visit(parameter.type.get());
+            visit(parameter.type);
         }
         visit(declaration.initializer);
         if (declaration.body) {
@@ -78,14 +80,17 @@ private:
     }
 
     void visit(const Stmt& statement) {
-        if (statement.declaration) {
-            visit(*statement.declaration);
-        }
-        for (const auto& expression : statement.expressions) {
-            visit(expression);
-        }
-        for (const auto& nested : statement.statements) {
-            visit(*nested);
+        std::vector<const Stmt*> pending{&statement};
+        while (!pending.empty()) {
+            const auto* node = pending.back();
+            pending.pop_back();
+            if (node->declaration) {
+                visit(*node->declaration);
+            }
+            for (const auto* expression : node->expressions) {
+                visit(expression);
+            }
+            pending.insert(pending.end(), node->statements.begin(), node->statements.end());
         }
     }
 };

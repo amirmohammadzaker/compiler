@@ -68,4 +68,20 @@ int main() {
     bminor::render_html(recovery_web, recovery_lexed, recovery_parsed);
     assert(recovery_web.str().find("<span class=\"error\">;</span>") != std::string::npos);
     assert(recovery_web.str().find("<span class=\"function\">f</span>") != std::string::npos);
+
+    const bminor::Source missing_delimiters{
+        "missing-delimiters.bminor",
+        "first: function void() = {\n print 1\n second();\n"
+        "second: function void() = { return; }\n"
+    };
+    const auto missing_lexed = bminor::lex(missing_delimiters);
+    const auto missing_parsed = bminor::parse(missing_lexed);
+    assert(missing_parsed.diagnostics.size() == 2);
+    std::ostringstream missing_web;
+    bminor::render_html(missing_web, missing_lexed, missing_parsed);
+    const auto highlighted = missing_web.str();
+    const std::string second_function = "<span class=\"function\">second</span>";
+    const auto second_call = highlighted.find(second_function + "()");
+    assert(second_call != std::string::npos);
+    assert(highlighted.find(second_function + ":", second_call) != std::string::npos);
 }

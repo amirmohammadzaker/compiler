@@ -43,6 +43,8 @@ struct Diagnostic {
     DiagnosticStage stage;
     Location location;
     std::string message;
+    // Missing delimiters use a location without styling the following token.
+    bool points_to_token = true;
 };
 
 struct LexResult {
